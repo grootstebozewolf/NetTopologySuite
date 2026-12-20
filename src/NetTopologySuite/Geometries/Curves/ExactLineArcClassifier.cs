@@ -265,7 +265,15 @@ namespace NetTopologySuite.Geometries.Curves
         /// m·2^(e − E) for E the least exponent; <c>null</c> on NaN/∞.
         /// </summary>
         internal static BigInteger[] ToCommonScaleIntegers(double[] values)
+            => ToCommonScaleIntegers(values, out _);
+
+        /// <summary>
+        /// As <see cref="ToCommonScaleIntegers(double[])"/>; <paramref name="exponent"/>
+        /// receives E, so that value_i = result_i · 2^E.
+        /// </summary>
+        internal static BigInteger[] ToCommonScaleIntegers(double[] values, out int exponent)
         {
+            exponent = 0;
             var mant = new long[values.Length];
             var exp = new int[values.Length];
             int minExp = int.MaxValue;
@@ -278,6 +286,9 @@ namespace NetTopologySuite.Geometries.Curves
                 if (mant[i] != 0 && exp[i] < minExp)
                     minExp = exp[i];
             }
+            if (minExp == int.MaxValue)
+                minExp = 0;
+            exponent = minExp;
             var result = new BigInteger[values.Length];
             for (int i = 0; i < values.Length; i++)
                 result[i] = mant[i] == 0

@@ -166,7 +166,7 @@ namespace NetTopologySuite.Tests.NUnit.Geometries.Curves
         }
 
         [Test]
-        public void IsValid_CurvePolygonRingsTouchingAtOnePoint_StaysFailClosed()
+        public void IsValid_CurvePolygonRingsTouchingAtOnePoint_PassesRingContact()
         {
             // Internally tangent circles: shell centre (2,0) r=2, hole centre
             // (3,0) r=1, touching only at (4,0). Fail-closed, now via the
@@ -180,12 +180,15 @@ namespace NetTopologySuite.Tests.NUnit.Geometries.Curves
             var shell = Cs((0, 0), (2, 2), (4, 0), (2, -2), (0, 0));
             var hole = Cs((2, 0), (3, 1), (4, 0), (3, -1), (2, 0));
             var cp = new CurvePolygon(shell, new Curve[] { hole }, _factory);
+            // Arc × arc is now decided exactly (issue #641): the single
+            // touch passes Desc 11, and the value stops at the remaining
+            // partial-validity refusal (Desc 12–14), not the tangency band.
             Assert.That(() => cp.IsValid,
-                Throws.TypeOf<NotSupportedException>().With.Message.Contains("615-h").And.Message.Contains("tangent"));
+                Throws.TypeOf<NotSupportedException>().With.Message.Contains("partial"));
         }
 
         [Test]
-        public void IsValid_CurvePolygonNearTangentHole_StaysFailClosed()
+        public void IsValid_CurvePolygonNearTangentHole_PassesRingContact()
         {
             // Rung-4 review witness W2, pinned: shell and hole are exactly
             // internally tangent at (2,0) — the rings meet in exactly one
@@ -208,8 +211,11 @@ namespace NetTopologySuite.Tests.NUnit.Geometries.Curves
                 }),
             }, _factory);
             var cp = new CurvePolygon(shell, new Curve[] { hole }, _factory);
+            // Decided exactly now: one touch, so Desc 11 passes and the
+            // wrong definite false stays impossible; the value stops at the
+            // partial-validity refusal for the unimplemented clauses.
             Assert.That(() => cp.IsValid,
-                Throws.TypeOf<NotSupportedException>().With.Message.Contains("tangent"));
+                Throws.TypeOf<NotSupportedException>().With.Message.Contains("partial"));
         }
 
         [Test]
