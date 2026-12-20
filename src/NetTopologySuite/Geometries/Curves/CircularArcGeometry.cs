@@ -272,19 +272,22 @@ namespace NetTopologySuite.Geometries.Curves
                 return SegmentPairResult.Decided;
             }
 
+            // Arc × chord is decided exactly (ExactLineArcClassifier, port of
+            // the Proofs classifier I_line_arc_z): no conditioning guard and
+            // no tangency band apply to it.
+            if (aIsArc && !bIsArc)
+                return ArcChordContacts(p0, p1, p2, q0, q2, contacts, ref overlap);
+            if (!aIsArc)
+                return ArcChordContacts(q0, q1, q2, p0, p2, contacts, ref overlap);
+
             // Conditioning guard (review-caught on this rung): the r² terms
             // below carry absolute error ~eps·r², so a circumradius far
             // beyond the coordinate scale silently flips verdicts. Refuse
             // whenever that error could exceed the match tolerance.
             double scale = 1 + MaxAbs(p0, p1, p2, q0, q1, q2);
-            double rMax = System.Math.Max(aIsArc ? ra : 0, bIsArc ? rb : 0);
+            double rMax = System.Math.Max(ra, rb);
             if (MachineEpsilon * rMax * rMax > RelativeTolerance * scale * scale)
                 return SegmentPairResult.IllConditioned;
-
-            if (aIsArc && !bIsArc)
-                return ArcChordContacts(ca, ra, ArcOf(p0, p1, p2, ca), q0, q2, contacts);
-            if (!aIsArc)
-                return ArcChordContacts(cb, rb, ArcOf(q0, q1, q2, cb), p0, p2, contacts);
 
             var arcA = ArcOf(p0, p1, p2, ca);
             var arcB = ArcOf(q0, q1, q2, cb);
@@ -358,41 +361,65 @@ namespace NetTopologySuite.Geometries.Curves
             }
         }
 
+        /// <summary>
+        /// Contacts of the arc through <paramref name="a0"/>, <paramref name="a1"/>,
+        /// <paramref name="a2"/> with the chord <paramref name="q0"/>→<paramref name="q2"/>.
+        /// The contact set (how many points, which root, endpoint or interior)
+        /// is decided exactly by <see cref="ExactLineArcClassifier"/>; only the
+        /// interior coordinates are evaluated in double. Endpoint contacts are
+        /// the exact input vertices, a tangency is the rational kiss point.
+        /// </summary>
         private static SegmentPairResult ArcChordContacts(
-            Coordinate centre, double radius, ArcFrame arc,
+            Coordinate a0, Coordinate a1, Coordinate a2,
             Coordinate q0, Coordinate q2,
-            System.Collections.Generic.List<Coordinate> contacts)
+            System.Collections.Generic.List<Coordinate> contacts, ref bool overlap)
         {
-            double dx = q2.X - q0.X, dy = q2.Y - q0.Y;
-            double fx = q0.X - centre.X, fy = q0.Y - centre.Y;
-            double a = dx * dx + dy * dy;
-            double b = 2 * (fx * dx + fy * dy);
-            double c = fx * fx + fy * fy - radius * radius;
-            double disc = b * b - 4 * a * c;
-            // Tangency refusal band (rung-4 review): near disc == 0 the
-            // float error of disc — of order eps·(sum of its length⁴
-            // terms) — spans both signs, so tangency, a crossing pair
-            // ~sqrt(eps)·scale apart, and a near-miss are indistinguishable
-            // (a chord tangency computed to EXACT zeros is no safer: b and c
-            // carry the float circumradius). A wrong pick is an unchecked
-            // verdict; refuse the band.
-            double discMagnitude = a + fx * fx + fy * fy + radius * radius;
-            if (System.Math.Abs(disc) <=
-                TangencyGuardFactor * MachineEpsilon * discMagnitude * discMagnitude)
-                return SegmentPairResult.AmbiguousTangency;
-            if (disc < 0)
-                return SegmentPairResult.Decided;
-            double sq = System.Math.Sqrt(disc);
-            for (int k = 0; k < 2; k++)
+            var r = ExactLineArcClassifier.Classify(q0, q2, a0, a1, a2);
+            switch (r.Kind)
             {
-                double t = (-b + (k == 0 ? -sq : sq)) / (2 * a);
-                if (t < 0 || t > 1)
-                    continue;
-                double x = q0.X + t * dx, y = q0.Y + t * dy;
-                if (OnArc(centre, arc, x, y))
-                    contacts.Add(new Coordinate(x, y));
+                case ExactLineArcClassifier.Kind.Decline:
+                    // Exactly collinear controls (the double orientation in
+                    // TryCircle rounded away from zero): the segment is its
+                    // start–end chord (Desc 8b).
+                    ChordChordContacts(a0, a2, q0, q2, contacts, ref overlap);
+                    return SegmentPairResult.Decided;
+                case ExactLineArcClassifier.Kind.Empty:
+                    return SegmentPairResult.Decided;
+                case ExactLineArcClassifier.Kind.Touch:
+                    contacts.Add(RootPoint(r.PlusTag, ExactLineArcClassifier.TouchParameter(r),
+                        a0, a2, q0, q2));
+                    return SegmentPairResult.Decided;
             }
+
+            ExactLineArcClassifier.RootParameters(r, out double tMinus, out double tPlus);
+            if (r.Kind != ExactLineArcClassifier.Kind.Hit1Plus)
+                contacts.Add(RootPoint(r.MinusTag, tMinus, a0, a2, q0, q2));
+            if (r.Kind != ExactLineArcClassifier.Kind.Hit1Minus)
+                contacts.Add(RootPoint(r.PlusTag, tPlus, a0, a2, q0, q2));
             return SegmentPairResult.Decided;
+        }
+
+        /// <summary>
+        /// The contact for one classified root: an exact input vertex when the
+        /// root is tagged as a chord or arc endpoint, otherwise the chord point
+        /// at parameter <paramref name="t"/> (clamped to the chord).
+        /// </summary>
+        private static Coordinate RootPoint(ExactLineArcClassifier.RootTag tag, double t,
+            Coordinate a0, Coordinate a2, Coordinate q0, Coordinate q2)
+        {
+            switch (tag.Chord)
+            {
+                case ExactLineArcClassifier.ChordEnd.Start: return q0.Copy();
+                case ExactLineArcClassifier.ChordEnd.End: return q2.Copy();
+            }
+            switch (tag.Arc)
+            {
+                case ExactLineArcClassifier.ArcEnd.AtStart: return a0.Copy();
+                case ExactLineArcClassifier.ArcEnd.AtEnd: return a2.Copy();
+            }
+            if (t < 0) t = 0;
+            else if (t > 1) t = 1;
+            return new Coordinate(q0.X + t * (q2.X - q0.X), q0.Y + t * (q2.Y - q0.Y));
         }
 
         private static double MaxAbs(params Coordinate[] coords)

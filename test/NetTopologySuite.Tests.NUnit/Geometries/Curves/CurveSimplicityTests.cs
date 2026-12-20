@@ -154,21 +154,15 @@ namespace NetTopologySuite.Tests.NUnit.Geometries.Curves
         }
 
         [Test]
-        public void NonAdjacentTangentTouch_StaysFailClosed()
+        public void NonAdjacentTangentTouch_IsNotSimple()
         {
-            // FLIPPED by the rung-4 review: the last chord runs along y = 1,
-            // exactly tangent to the first arc's circle at (1,1). The old
-            // definite-false rested on the circle-line discriminant being an
-            // EXACT zero — inside the band where a touch, a close crossing
-            // pair, and a near-miss are indistinguishable at double
-            // precision (the b and c terms carry the float circumradius), so
-            // the kernel now refuses (AmbiguousTangency, issue #641). The
-            // deferral rule keeps NonAdjacentTouch_IsNotSimple decided: its
-            // refutation comes from a transversal crossing, which is sound
-            // regardless of any banded pair elsewhere in the scan.
+            // The last chord runs along y = 1, exactly tangent to the first
+            // arc at (1,1) — a non-permitted contact. Arc × chord pairs are
+            // now decided by ExactLineArcClassifier (the Proofs I_line_arc_z
+            // port, issue #641): the tangency is an exact Touch, not a
+            // float-banded guess, so the verdict is a checked false.
             var cs = Cs((0, 0), (1, 1), (2, 0), (3, 0.5), (4, 1), (2.5, 1), (1, 1));
-            Assert.That(() => cs.IsSimple,
-                Throws.TypeOf<NotSupportedException>().With.Message.Contains("tangent"));
+            Assert.That(cs.IsSimple, Is.False);
         }
 
         [Test]
@@ -203,21 +197,32 @@ namespace NetTopologySuite.Tests.NUnit.Geometries.Curves
         // consecutive coordinate pair. ---------------------------------------
 
         [Test]
-        public void CompoundLineTangentThroughArc_StaysFailClosed()
+        public void CompoundLineTangentThroughArc_IsNotSimple()
         {
-            // FLIPPED by the rung-4 review: BOTH of this compound's
-            // non-trivial contacts are exact line tangencies (x = 2 at
-            // (2,0); y = 1 at (1,1)) — every refuting pair sits in the
-            // tangency band, so with no transversal witness left the value
-            // fail-closes (AmbiguousTangency, issue #641) instead of
-            // resting a definite false on exact-zero discriminants.
+            // Both non-trivial contacts are exact line tangencies (x = 2 at
+            // the joint (2,0), permitted; y = 1 at (1,1), not permitted).
+            // Arc × chord is decided exactly (ExactLineArcClassifier,
+            // issue #641), so the y = 1 kiss is a checked refutation.
             var cc = new CompoundCurve(new Curve[]
             {
                 Cs((0, 0), (1, 1), (2, 0)),
                 Line((2, 0), (2, 1), (0, 1)),
             }, _factory);
-            Assert.That(() => cc.IsSimple,
-                Throws.TypeOf<NotSupportedException>().With.Message.Contains("tangent"));
+            Assert.That(cc.IsSimple, Is.False);
+        }
+
+        [Test]
+        public void CompoundLineTangentAtJointOnly_IsSimple()
+        {
+            // The chord x = 2 is tangent to the arc exactly at the shared
+            // joint (2,0) — the permitted vertex — and the chord y = 1 runs
+            // away from the arc. Exact tangency at a joint is simple.
+            var cc = new CompoundCurve(new Curve[]
+            {
+                Cs((0, 0), (1, 1), (2, 0)),
+                Line((2, 0), (2, 1), (3, 1)),
+            }, _factory);
+            Assert.That(cc.IsSimple, Is.True);
         }
 
         [Test]
