@@ -130,5 +130,56 @@ namespace NetTopologySuite.Tests.NUnit.Geometries.Curves
                 Assert.That(r1, Is.EqualTo(r0), string.Join(",", v));
             }
         }
+        [Test]
+        public void CertifiedFilter_AgreesWithExactPath()
+        {
+            // The double filter may only answer when every sign is certified;
+            // its answer must then equal the BigInteger path's, joints and
+            // near-tangent nudges included.
+            var rnd = new Random(20261220);
+            int filtered = 0;
+            for (int it = 0; it < 40000; it++)
+            {
+                var v = new double[10];
+                int mode = it % 4;
+                if (mode == 0)
+                    for (int i = 0; i < 10; i++) v[i] = rnd.NextDouble() * 200 - 100;
+                else if (mode == 1)
+                    for (int i = 0; i < 10; i++) v[i] = rnd.Next(-6, 7);
+                else if (mode == 2)
+                {
+                    for (int i = 0; i < 10; i++) v[i] = rnd.NextDouble() * 200 - 100;
+                    int src = rnd.Next(2) == 0 ? 4 : 8, dst = rnd.Next(2) == 0 ? 0 : 2;
+                    v[dst] = v[src];
+                    v[dst + 1] = v[src + 1];
+                }
+                else
+                {
+                    double s = 1 + rnd.Next(1, 1000), e = (rnd.Next(3) - 1) * Math.Pow(2, -rnd.Next(20, 52));
+                    v = new[] { -6 * s, 5 * s + e, 6 * s, 5 * s + e, -5 * s, 0, 0, 5 * s, 5 * s, 0 };
+                }
+                var f = K.Classify(new Coordinate(v[0], v[1]), new Coordinate(v[2], v[3]),
+                    new Coordinate(v[4], v[5]), new Coordinate(v[6], v[7]), new Coordinate(v[8], v[9]));
+                var z = K.ToCommonScaleIntegers(v);
+                var e2 = K.Classify(z[0], z[1], z[2], z[3], z[4], z[5], z[6], z[7], z[8], z[9]);
+                Assert.That(f.ToString(), Is.EqualTo(e2.ToString()), string.Join(",", v));
+                if (f.Filtered) filtered++;
+            }
+            Assert.That(filtered, Is.GreaterThan(10000), "the filter should certify generic and joint pairs");
+        }
+
+        [Test]
+        public void CertifiedFilter_DefersExactZerosToBigInteger()
+        {
+            // Exact tangency: Δ = 0 can never be certified by a filter.
+            var t = K.Classify(new Coordinate(-5, 5), new Coordinate(5, 5),
+                new Coordinate(-5, 0), new Coordinate(0, 5), new Coordinate(5, 0));
+            Assert.That(t.Filtered, Is.False);
+            Assert.That(t.Kind, Is.EqualTo(K.Kind.Touch));
+            // A joint is certified through its structural zeros.
+            var j = K.Classify(new Coordinate(5, 0), new Coordinate(7, 3),
+                new Coordinate(-5, 0), new Coordinate(0, 5), new Coordinate(5, 0));
+            Assert.That(j.Filtered, Is.True);
+        }
     }
 }
