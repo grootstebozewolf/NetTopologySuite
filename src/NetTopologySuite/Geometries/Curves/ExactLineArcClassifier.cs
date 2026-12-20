@@ -80,6 +80,10 @@ namespace NetTopologySuite.Geometries.Curves
             /// <summary>Tag of the minus root (Hit2, Hit1Minus).</summary>
             public readonly RootTag MinusTag;
             public readonly BigInteger A, B, C, Disc;
+            /// <summary>True when the signs came from the certified double filter.</summary>
+            public readonly bool Filtered;
+            /// <summary>Filtered-path f(t) coefficients and discriminant (double).</summary>
+            public readonly double FA, FB, FC, FDisc;
 
             public Result(Kind kind, RootTag plus, RootTag minus,
                 BigInteger a, BigInteger b, BigInteger c, BigInteger disc)
@@ -91,6 +95,22 @@ namespace NetTopologySuite.Geometries.Curves
                 B = b;
                 C = c;
                 Disc = disc;
+                Filtered = false;
+                FA = FB = FC = FDisc = 0;
+            }
+
+            public Result(Kind kind, RootTag plus, RootTag minus,
+                double a, double b, double c, double disc)
+            {
+                Kind = kind;
+                PlusTag = plus;
+                MinusTag = minus;
+                A = B = C = Disc = BigInteger.Zero;
+                Filtered = true;
+                FA = a;
+                FB = b;
+                FC = c;
+                FDisc = disc;
             }
 
             public override string ToString()
@@ -131,6 +151,8 @@ namespace NetTopologySuite.Geometries.Curves
         public static Result Classify(Coordinate p, Coordinate p1,
             Coordinate a, Coordinate m, Coordinate c)
         {
+            if (TryFiltered(p.X, p.Y, p1.X, p1.Y, a.X, a.Y, m.X, m.Y, c.X, c.Y, out var filtered))
+                return filtered;
             var v = new[] { p.X, p.Y, p1.X, p1.Y, a.X, a.Y, m.X, m.Y, c.X, c.Y };
             var z = ToCommonScaleIntegers(v);
             if (z == null)
@@ -181,7 +203,15 @@ namespace NetTopologySuite.Geometries.Curves
             int sgASide = Cross(px, py, p1x, p1y, ax, ay).Sign;
             int sgTAMinusS = (2 * ((axs - pxs) * dxs + (ays - pys) * dys) + qb).Sign;
 
-            // classify_signs.
+            var dec = Decide(sgDisc, sgF0, sgF1, sgB, sgB2a, sgM, sgU, sgKappa, sgU2VsDiscKappa2,
+                sgASide, sgTAMinusS);
+            return new Result(dec.Kind, dec.Plus, dec.Minus, qa, qb, qc, disc);
+        }
+
+        /// <summary><c>classify_signs</c>: the decision tree over the eleven exact signs.</summary>
+        private static Decision Decide(int sgDisc, int sgF0, int sgF1, int sgB, int sgB2a, int sgM,
+            int sgU, int sgKappa, int sgU2VsDiscKappa2, int sgASide, int sgTAMinusS)
+        {
             bool sGe0 = sgB <= 0;
             bool sLe1 = sgB2a >= 0;
 
@@ -195,7 +225,7 @@ namespace NetTopologySuite.Geometries.Curves
             }
 
             if (sgDisc < 0)
-                return Make(Kind.Empty, default, default);
+                return new Decision(Kind.Empty, default, default);
 
             if (sgDisc == 0)
             {
@@ -204,9 +234,9 @@ namespace NetTopologySuite.Geometries.Curves
                 {
                     var ct = sgB == 0 ? ChordEnd.Start
                         : sgB2a == 0 ? ChordEnd.End : ChordEnd.Interior;
-                    return Make(Kind.Touch, new RootTag(ct, ArcTag(sgF, 0)), default);
+                    return new Decision(Kind.Touch, new RootTag(ct, ArcTag(sgF, 0)), default);
                 }
-                return Make(Kind.Empty, default, default);
+                return new Decision(Kind.Empty, default, default);
             }
 
             int cP = sgF0, cQ = sgF1;
@@ -223,13 +253,23 @@ namespace NetTopologySuite.Geometries.Curves
             var tagPlus = new RootTag(ctPlus, ArcTag(sgPlus, 1));
             var tagMinus = new RootTag(ctMinus, ArcTag(sgMinus, -1));
 
-            if (keepPlus && keepMinus) return Make(Kind.Hit2, tagPlus, tagMinus);
-            if (keepPlus) return Make(Kind.Hit1Plus, tagPlus, default);
-            if (keepMinus) return Make(Kind.Hit1Minus, default, tagMinus);
-            return Make(Kind.Empty, default, default);
+            if (keepPlus && keepMinus) return new Decision(Kind.Hit2, tagPlus, tagMinus);
+            if (keepPlus) return new Decision(Kind.Hit1Plus, tagPlus, default);
+            if (keepMinus) return new Decision(Kind.Hit1Minus, default, tagMinus);
+            return new Decision(Kind.Empty, default, default);
+        }
 
-            Result Make(Kind k, RootTag tp, RootTag tm) =>
-                new Result(k, tp, tm, qa, qb, qc, disc);
+        private readonly struct Decision
+        {
+            public readonly Kind Kind;
+            public readonly RootTag Plus, Minus;
+
+            public Decision(Kind kind, RootTag plus, RootTag minus)
+            {
+                Kind = kind;
+                Plus = plus;
+                Minus = minus;
+            }
         }
 
         /// <summary>Sign of u + v·√R from sign u, sign v and compare(u², R·v²) — <c>comp_sign_lin_rad</c>.</summary>
@@ -255,6 +295,137 @@ namespace NetTopologySuite.Geometries.Curves
         private static BigInteger ArcD(BigInteger ax, BigInteger ay,
             BigInteger mx, BigInteger my, BigInteger cx, BigInteger cy)
             => 2 * (ax * (my - cy) + mx * (cy - ay) + cx * (ay - my));
+
+
+        // -------------------------------------------------------------------
+        // Certified double filter (the laser's fast lane).
+        // -------------------------------------------------------------------
+        //
+        // The eleven sign polynomials of z_signs are homogeneous in the
+        // coordinates, so their signs on the raw doubles equal their signs on
+        // the scaled integers. Each quantity is carried as (value, bound) with
+        // |exact − value| ≤ bound under the standard model fl(x∘y) = (x∘y)(1+δ),
+        // |δ| ≤ 2^-53, the bound itself inflated for its own rounding and an
+        // absolute term for underflow. A sign is used only when |value| > bound;
+        // any uncertified sign (an exact zero, cancellation, overflow) returns
+        // false and the caller takes the BigInteger path. Decisions therefore
+        // stay exactly those of I_line_arc_z.
+
+        private const double FilterU = 1.1102230246251565e-16;   // 2^-53
+        private const double FilterSlack = 1.0000000000000009;   // 1 + 4·2^-53
+        private const double FilterEta = 1e-300;                 // underflow allowance
+
+        private readonly struct Fe
+        {
+            public readonly double V, E;
+            public Fe(double v, double e) { V = v; E = e; }
+            public static Fe Exact(double v) => new Fe(v, 0);
+            public static Fe operator +(Fe x, Fe y)
+            {
+                double v = x.V + y.V;
+                return new Fe(v, ((x.E + y.E) + FilterU * System.Math.Abs(v)) * FilterSlack + FilterEta);
+            }
+            public static Fe operator -(Fe x, Fe y)
+            {
+                double v = x.V - y.V;
+                return new Fe(v, ((x.E + y.E) + FilterU * System.Math.Abs(v)) * FilterSlack + FilterEta);
+            }
+            public static Fe operator *(Fe x, Fe y)
+            {
+                double v = x.V * y.V;
+                double e = System.Math.Abs(x.V) * y.E + System.Math.Abs(y.V) * x.E + x.E * y.E
+                           + FilterU * System.Math.Abs(v);
+                return new Fe(v, e * FilterSlack + FilterEta);
+            }
+            public static Fe operator *(double k, Fe x)
+            {
+                // k is a small power of two (2 or 4): exact scaling.
+                return new Fe(k * x.V, k * x.E);
+            }
+            /// <summary>Certified sign, or 2 when the sign cannot be certified.</summary>
+            public int Sign()
+            {
+                if (double.IsNaN(V) || double.IsInfinity(V) || double.IsInfinity(E) || double.IsNaN(E))
+                    return 2;
+                if (V > E) return 1;
+                if (-V > E) return -1;
+                return 2;
+            }
+        }
+
+        private static bool TryFiltered(double pxd, double pyd, double p1xd, double p1yd,
+            double axd, double ayd, double mxd, double myd, double cxd, double cyd, out Result result)
+        {
+            result = default;
+            if (pxd == p1xd && pyd == p1yd)
+                return false;                                  // zero-length chord: exact path declines
+            Fe px = Fe.Exact(pxd), py = Fe.Exact(pyd), p1x = Fe.Exact(p1xd), p1y = Fe.Exact(p1yd);
+            Fe ax = Fe.Exact(axd), ay = Fe.Exact(ayd), mx = Fe.Exact(mxd), my = Fe.Exact(myd);
+            Fe cx = Fe.Exact(cxd), cy = Fe.Exact(cyd);
+
+            var d = 2 * (ax * (my - cy) + mx * (cy - ay) + cx * (ay - my));
+            if (d.Sign() == 2)
+                return false;                                  // possibly collinear: exact path
+            var dx = p1x - px;
+            var dy = p1y - py;
+            var na = ax * ax + ay * ay;
+            var nm = mx * mx + my * my;
+            var nc = cx * cx + cy * cy;
+            var nx = na * (my - cy) + nm * (cy - ay) + nc * (ay - my);
+            var ny = na * (cx - mx) + nm * (ax - cx) + nc * (mx - ax);
+            var pxs = d * px - nx;
+            var pys = d * py - ny;
+            var axs = d * ax - nx;
+            var ays = d * ay - ny;
+            var dxs = d * dx;
+            var dys = d * dy;
+            var qa = dxs * dxs + dys * dys;
+            var qb = 2 * (pxs * dxs + pys * dys);
+            var qc = pxs * pxs + pys * pys - (axs * axs + ays * ays);
+            var disc = qb * qb - 4 * (qa * qc);
+            var kap = (cx - ax) * dy - dx * (cy - ay);
+            var crossAcp = (cx - ax) * (py - ay) - (px - ax) * (cy - ay);
+            var u = 2 * (qa * crossAcp) - qb * kap;
+
+            int sgDisc = disc.Sign();
+            int sgB = qb.Sign();
+            int sgB2a = (qb + 2 * qa).Sign();
+            int sgM = ((cx - ax) * (my - ay) - (mx - ax) * (cy - ay)).Sign();
+            int sgKappa = kap.Sign();
+
+            // Structural zeros at joints, from bitwise-equal input vertices:
+            //   P ∈ {A, C}  ⇒ f(0) = 0, U = −b·κ (σ(P) = 0), U² = Δκ²;
+            //   P1 ∈ {A, C} ⇒ f(1) = 0, U² = Δκ² (a root lies on chord A–C);
+            //   A = P ⇒ A-side 0 and t_A − s ∝ b;  A = P1 ⇒ A-side 0 and t_A − s ∝ b + 2a.
+            bool pIsA = pxd == axd && pyd == ayd, pIsC = pxd == cxd && pyd == cyd;
+            bool p1IsA = p1xd == axd && p1yd == ayd, p1IsC = p1xd == cxd && p1yd == cyd;
+            bool pOnEnds = pIsA || pIsC, p1OnEnds = p1IsA || p1IsC;
+            if (pOnEnds && p1OnEnds)
+                return false;                                  // chord = the arc's own chord: exact path
+            int sgF0 = pOnEnds ? 0 : qc.Sign();
+            int sgF1 = p1OnEnds ? 0 : (qa + qb + qc).Sign();
+            int sgU = pOnEnds ? -(sgB * sgKappa) : u.Sign();
+            int sgU2 = pOnEnds || p1OnEnds ? 0 : (u * u - disc * (kap * kap)).Sign();
+            int sgASide = pIsA || p1IsA ? 0 : ((p1x - px) * (ay - py) - (ax - px) * (p1y - py)).Sign();
+            int sgTA = pIsA ? sgB
+                : p1IsA ? sgB2a
+                : (2 * ((axs - pxs) * dxs + (ays - pys) * dys) + qb).Sign();
+            if (sgDisc == 2 || sgF0 == 2 || sgF1 == 2 || sgB == 2 || sgB2a == 2 || sgM == 2
+                || sgU == 2 || sgKappa == 2 || sgU2 == 2 || sgASide == 2 || sgTA == 2)
+                return false;
+
+            var dec = Decide(sgDisc, sgF0, sgF1, sgB, sgB2a, sgM, sgU, sgKappa, sgU2, sgASide, sgTA);
+            // Root coordinates come from the double coefficients; require them
+            // accurate enough that the contact point is (relative 2^-30) right.
+            const double Rel = 9.313225746154785e-10;           // 2^-30
+            if (dec.Kind != Kind.Empty
+                && (qa.E > Rel * System.Math.Abs(qa.V)
+                    || disc.E > Rel * System.Math.Abs(disc.V) && dec.Kind != Kind.Touch
+                    || qb.E > Rel * (System.Math.Abs(qb.V) + System.Math.Sqrt(System.Math.Abs(disc.V)))))
+                return false;
+            result = new Result(dec.Kind, dec.Plus, dec.Minus, qa.V, qb.V, qc.V, disc.V);
+            return true;
+        }
 
         // -------------------------------------------------------------------
         // Doubles → integers at one common power-of-two scale (exact).
@@ -334,6 +505,16 @@ namespace NetTopologySuite.Geometries.Curves
         /// </summary>
         public static void RootParameters(in Result r, out double tMinus, out double tPlus)
         {
+            if (r.Filtered)
+            {
+                double sqf = System.Math.Sqrt(System.Math.Max(r.FDisc, 0));
+                double qf = -0.5 * (r.FB + (r.FB >= 0 ? sqf : -sqf));
+                double f1 = qf / r.FA;
+                double f2 = qf != 0 ? r.FC / qf : f1;
+                tMinus = System.Math.Min(f1, f2);
+                tPlus = System.Math.Max(f1, f2);
+                return;
+            }
             int shift = System.Math.Max(System.Math.Max(BitLength(r.A), BitLength(r.B)),
                             System.Math.Max(BitLength(r.C), (BitLength(r.Disc) + 1) / 2)) - 900;
             if (shift < 0) shift = 0;
@@ -352,6 +533,8 @@ namespace NetTopologySuite.Geometries.Curves
         /// <summary>Kiss parameter s = −b / (2a) of a tangency.</summary>
         public static double TouchParameter(in Result r)
         {
+            if (r.Filtered)
+                return -r.FB / (2 * r.FA);
             int shift = System.Math.Max(BitLength(r.A), BitLength(r.B)) - 900;
             if (shift < 0) shift = 0;
             return -(double)(r.B >> shift) / (2 * (double)(r.A >> shift));
