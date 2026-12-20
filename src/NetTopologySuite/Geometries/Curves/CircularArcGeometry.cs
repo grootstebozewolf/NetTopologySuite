@@ -280,6 +280,13 @@ namespace NetTopologySuite.Geometries.Curves
             if (!aIsArc)
                 return ArcChordContacts(q0, q1, q2, p0, p2, contacts, ref overlap);
 
+            // Arc × arc is decided exactly (ExactArcArcClassifier, port of the
+            // Proofs classifier I_arc_arc_z), same-circle overlap included.
+            // Only exactly degenerate controls (Decline) keep the double path.
+            var exact = ExactArcArcClassifier.Classify(p0, p1, p2, q0, q1, q2);
+            if (exact.Kind != ExactArcArcClassifier.Kind.Decline)
+                return ArcArcContacts(exact, p0, p2, q0, q2, contacts, ref overlap);
+
             // Conditioning guard (review-caught on this rung): the r² terms
             // below carry absolute error ~eps·r², so a circumradius far
             // beyond the coordinate scale silently flips verdicts. Refuse
@@ -420,6 +427,68 @@ namespace NetTopologySuite.Geometries.Curves
             if (t < 0) t = 0;
             else if (t > 1) t = 1;
             return new Coordinate(q0.X + t * (q2.X - q0.X), q0.Y + t * (q2.Y - q0.Y));
+        }
+
+        /// <summary>
+        /// Contacts of two arcs from an exact <see cref="ExactArcArcClassifier"/>
+        /// result. Endpoint contacts are the exact input vertices; only an
+        /// interior radical point is evaluated in double. Same-circle arcs
+        /// report a positive-length overlap, or the endpoints of one arc that
+        /// lie on the other.
+        /// </summary>
+        private static SegmentPairResult ArcArcContacts(ExactArcArcClassifier.Result r,
+            Coordinate p0, Coordinate p2, Coordinate q0, Coordinate q2,
+            System.Collections.Generic.List<Coordinate> contacts, ref bool overlap)
+        {
+            switch (r.Kind)
+            {
+                case ExactArcArcClassifier.Kind.Empty:
+                    return SegmentPairResult.Decided;
+                case ExactArcArcClassifier.Kind.Cocircular:
+                {
+                    var hits = new System.Collections.Generic.List<int>();
+                    if (ExactArcArcClassifier.CocircularContacts(r, hits))
+                    {
+                        overlap = true;
+                        return SegmentPairResult.Decided;
+                    }
+                    var ends = new[] { p0, p2, q0, q2 };
+                    foreach (int i in hits)
+                    {
+                        bool seen = false;
+                        foreach (var existing in contacts)
+                            seen |= existing.Equals2D(ends[i]);
+                        if (!seen)
+                            contacts.Add(ends[i].Copy());
+                    }
+                    return SegmentPairResult.Decided;
+                }
+                case ExactArcArcClassifier.Kind.Touch:
+                    contacts.Add(ArcArcPoint(r, r.PlusTag, 1, p0, p2, q0, q2));
+                    return SegmentPairResult.Decided;
+            }
+            if (r.Kind != ExactArcArcClassifier.Kind.Hit1Plus)
+                contacts.Add(ArcArcPoint(r, r.MinusTag, -1, p0, p2, q0, q2));
+            if (r.Kind != ExactArcArcClassifier.Kind.Hit1Minus)
+                contacts.Add(ArcArcPoint(r, r.PlusTag, 1, p0, p2, q0, q2));
+            return SegmentPairResult.Decided;
+        }
+
+        private static Coordinate ArcArcPoint(ExactArcArcClassifier.Result r,
+            ExactArcArcClassifier.PairTag tag, int sign,
+            Coordinate p0, Coordinate p2, Coordinate q0, Coordinate q2)
+        {
+            switch (tag.First)
+            {
+                case ExactLineArcClassifier.ArcEnd.AtStart: return p0.Copy();
+                case ExactLineArcClassifier.ArcEnd.AtEnd: return p2.Copy();
+            }
+            switch (tag.Second)
+            {
+                case ExactLineArcClassifier.ArcEnd.AtStart: return q0.Copy();
+                case ExactLineArcClassifier.ArcEnd.AtEnd: return q2.Copy();
+            }
+            return ExactArcArcClassifier.Point(r, sign);
         }
 
         private static double MaxAbs(params Coordinate[] coords)

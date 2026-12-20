@@ -32,21 +32,16 @@ namespace NetTopologySuite.Tests.NUnit.Geometries.Curves
         }
 
         [Test]
-        public void TwoArcsTangentAtSharedVertex_StaysFailClosed()
+        public void TwoArcsTangentAtSharedVertex_IsSimple()
         {
-            // FLIPPED by the rung-4 review: this used to be checked-true
-            // ("the only locus contact is the permitted vertex (2,0)"), but
-            // that verdict rested on the tangency discriminant computing an
-            // EXACT zero — dyadic luck. A 1-ulp perturbation of either
-            // circle turns the touch into a crossing pair ~sqrt(eps) apart,
-            // indistinguishable at double precision, and the review
-            // demonstrated wrong checked verdicts in both directions inside
-            // that band. The kernel now refuses it (AmbiguousTangency,
-            // continued at issue #641).
+            // The circles kiss only at the shared vertex (2,0), the permitted
+            // joint. Arc × arc is decided exactly (ExactArcArcClassifier, the
+            // Proofs I_arc_arc_z port, issue #641): the tangency is an exact
+            // Touch tagged (AtEnd, AtStart), not a float-banded guess, so the
+            // verdict is a checked true. Open chain, so not a ring.
             var cs = Cs((0, 0), (1, 1), (2, 0), (3, -1), (4, 0));
-            Assert.That(() => cs.IsSimple,
-                Throws.TypeOf<NotSupportedException>().With.Message.Contains("tangent"));
-            Assert.That(() => cs.IsRing, Throws.TypeOf<NotSupportedException>());
+            Assert.That(cs.IsSimple, Is.True);
+            Assert.That(cs.IsRing, Is.False);
         }
 
         [Test]
@@ -166,22 +161,19 @@ namespace NetTopologySuite.Tests.NUnit.Geometries.Curves
         }
 
         [Test]
-        public void LargeCircumradiusPair_StaysFailClosed()
+        public void LargeCircumradiusPair_IsNotSimple()
         {
-            // Review-demonstrated blocker, pinned: the r² terms in the
-            // radical-line / circle-chord algebra carry absolute error
-            // ~eps·r², so a nearly-collinear control triple (circumradius
-            // ~2e8 here) produced silently wrong verdicts in both directions
-            // before the conditioning guard. This flat arc transversally
-            // double-crosses the unit semicircle near y = 0.9 — a decided
-            // kernel must answer false; the double kernel must refuse
-            // instead of guessing.
+            // Review-demonstrated case, now decided: the r² terms of the
+            // double kernel carried error ~eps·r² (circumradius ~2e8 here),
+            // which is why it refused. This flat arc transversally
+            // double-crosses the unit semicircle near y = 0.9; the exact
+            // arc × arc classifier has no conditioning limit and answers the
+            // checked false.
             var cs = Cs(
                 (-2, 0.9), (0, 0.9 + 1e-8), (2, 0.9),
                 (1.5, 0.45), (1, 0),
                 (0, 1), (-1, 0));
-            var ex = Assert.Throws<NotSupportedException>(() => _ = cs.IsSimple);
-            Assert.That(ex.Message, Does.Contain("circumradius"));
+            Assert.That(cs.IsSimple, Is.False);
         }
 
         private LineString Line(params (double x, double y)[] pts)
@@ -369,24 +361,19 @@ namespace NetTopologySuite.Tests.NUnit.Geometries.Curves
         }
 
         [Test]
-        public void MultiCurve_NearTangentMembers_StayFailClosed()
+        public void MultiCurve_NearTangentMembers_IsNotSimple()
         {
-            // Rung-4 review witness W1, pinned: both members pass through
-            // the shared control point (2,0) — it is the mid control of
-            // both arcs, so it is on both loci, interior to both open
-            // members — and the circumcircles are exactly internally
-            // tangent there. Before the tangency band this answered a
-            // SILENT WRONG TRUE (the kernel's h2 rounded negative and the
-            // contact vanished); §10.3.1 Desc 4 refutes it. The honest
-            // double-precision answer is the fail-closed refusal.
+            // Both members pass through (2,0) as an interior point (their mid
+            // control), so they meet away from any member boundary whatever
+            // the exact circle relation. The double kernel refused the
+            // near-tangent pair; ExactArcArcClassifier (issue #641) decides it.
             var mc = new MultiCurve(new Curve[]
             {
                 Cs((0, 2), (2, 0), (0, -2)),
                 Cs((0.8466466098542542, 1.1533533901457458), (2, 0),
                    (0.8466466098542542, -1.1533533901457458)),
             }, _factory);
-            Assert.That(() => mc.IsSimple,
-                Throws.TypeOf<NotSupportedException>().With.Message.Contains("tangent"));
+            Assert.That(mc.IsSimple, Is.False);
         }
 
         [Test]
@@ -435,15 +422,16 @@ namespace NetTopologySuite.Tests.NUnit.Geometries.Curves
         }
 
         [Test]
-        public void NearlyCocircularAdjacentPair_StaysFailClosed()
+        public void NearlyCocircularAdjacentPair_IsSimple()
         {
-            // The second segment's circumcircle differs from the first's by
-            // ~1e-13 in the centre: too close to distinguish "same circle"
-            // (interval overlap) from "two circles" (radical line) in double
-            // precision. The kernel refuses rather than guessing.
+            // The second arc's circle differs from the first's (its end is
+            // (1e-13, 0), not (0,0)), yet both circles pass exactly through
+            // (2,0) and (1,-1): those are the only common points. (1,-1) is
+            // off the upper first arc, so the only contact is the permitted
+            // joint. Decided exactly (issue #641); the double kernel refused
+            // the near-cocircular pair.
             var cs = Cs((0, 0), (1, 1), (2, 0), (1, -1), (1e-13, 0));
-            var ex = Assert.Throws<NotSupportedException>(() => _ = cs.IsSimple);
-            Assert.That(ex.Message, Does.Contain("cocircular"));
+            Assert.That(cs.IsSimple, Is.True);
         }
     }
 }
